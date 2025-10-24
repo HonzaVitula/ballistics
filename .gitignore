@@ -1,8 +1,5 @@
 build/
-*.o
-*.a
-*.gch
 CMakeCache.txt
 CMakeFiles/
-cmake_install.cmake
-Makefile
+
+.vscode/

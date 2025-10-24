@@ -1,5 +1,14 @@
 #include "ballistics.h"
 
+std::string resolve_path(const std::string& relative_path) {
+    try {
+        return boost::filesystem::absolute(relative_path).string();
+    }
+    catch (const boost::filesystem::filesystem_error& e)
+    {
+        throw std::runtime_error("Failed to open json: " +  relative_path);
+    }
+}
 
 Vec3 operator+(const Vec3& a, const Vec3& b) {
     return {a.x + b.x, a.y + b.y, a.z + b.z};
@@ -9,19 +18,18 @@ Vec3 operator*(const Vec3& a, double scalar) {
     return {a.x * scalar, a.y * scalar, a.z * scalar};
 }
 
-bullet::bullet(std::string path)
-{
-    std::ifstream config_file(path);
+bullet::bullet(const std::string& path) {
+    const std::string absolute_path = resolve_path(path);
+    std::ifstream config_file(absolute_path);
     if (!config_file.is_open()) {
-        throw std::runtime_error("Failed to open json: " + path);
+        throw std::runtime_error("Failed to open json: " + absolute_path);
     }
     nlohmann::json config;
     config_file >> config;
     parse(config);
 }
 
-void bullet::parse(const nlohmann::json& config)
-{
+void bullet::parse(const nlohmann::json& config) {
     // eg. json structure
     /*
             {
@@ -82,8 +90,7 @@ void bullet::parse(const nlohmann::json& config)
 
 
 
-void bullet::gravity_system(entt::registry& registry, double d_t) noexcept
-{
+void bullet::gravity_system(entt::registry& registry, double d_t) noexcept {
     auto view = registry.view<Velocity>();
     for (auto entity : view) {
         auto& vel = view.get<Velocity>(entity);
@@ -91,8 +98,7 @@ void bullet::gravity_system(entt::registry& registry, double d_t) noexcept
     }
 };
 
-void bullet::motion_system(entt::registry& registry, double d_t) noexcept
-{
+void bullet::motion_system(entt::registry& registry, double d_t) noexcept {
     auto view = registry.view<Position, Velocity>();
     for (auto entity : view) {
         auto& pos = view.get<Position>(entity);
@@ -101,31 +107,41 @@ void bullet::motion_system(entt::registry& registry, double d_t) noexcept
     }
 };
 
+std::tuple<double, double, double> bullet::horizontal_distance_and_directions() const noexcept {
+    const double dx = target.x - shooter.x;
+    const double dy = target.y - shooter.y;
+    const double dist = std::sqrt(dx * dx + dy * dy);
+    return {dist, dx/dist, dy/dist};
+}
+
+Vec3 bullet::initial_velocity(const double theta, const double dist_x, const double dist_y) const noexcept {
+    const double theta_rad = theta * DEG_TO_RAD;
+    const double muzzle_velocity_times_cos_theta_rad = muzzle_velocity * std::cos(theta_rad);
+    const double vx = muzzle_velocity_times_cos_theta_rad * dist_x;
+    const double vy = muzzle_velocity_times_cos_theta_rad * dist_y;
+    const double vz = muzzle_velocity * std::sin(theta_rad);
+    return Vec3{vx, vy, vz};
+}
 
 
-// Simulate trajectory for a given theta and return error = interp_z - tz or ... todo
-double bullet::simulate(double theta, bool mute) const noexcept
-{
+// Simulate trajectory for a given theta
+//      return the distance error
+//          (positive: simulation above the target (vertical distance),
+//           negative: simulation closer then the target (horizontal distance))
+double bullet::simulate(double theta, bool mute) const noexcept {
     entt::registry registry;
     auto bullet_sim = registry.create();
     registry.emplace<Position>(bullet_sim, shooter);
     registry.emplace<Velocity>(bullet_sim, Vec3{0, 0, 0});
     registry.emplace<Mass>(bullet_sim, 0.0); // Placeholder, not used
 
-    // Compute horizontal direction and distance
-    double dx = target.x - shooter.x;
-    double dy = target.y - shooter.y;
-    double d = std::sqrt(dx * dx + dy * dy);
-    if (d == 0.0) return 0.0;
-    double ux = dx / d;
-    double uy = dy / d;
+    const auto [dist, dist_x, dist_y] = horizontal_distance_and_directions();
+    if (dist == 0.0)
+    {
+        return 0.0; // Shooter and target are at the same position (todo: better handling?)
+    }
 
-    // Initial velocity
-    double theta_rad = theta * DEG_TO_RAD;
-    double vx = muzzle_velocity * std::cos(theta_rad) * ux;
-    double vy = muzzle_velocity * std::cos(theta_rad) * uy;
-    double vz = muzzle_velocity * std::sin(theta_rad);
-    registry.replace<Velocity>(bullet_sim, Vec3{vx, vy, vz});
+    registry.replace<Velocity>(bullet_sim, initial_velocity(theta, dist_x, dist_y));
 
     double time = 0.0;
     double current_dist = 0.0;
@@ -144,27 +160,24 @@ double bullet::simulate(double theta, bool mute) const noexcept
         auto& pos = registry.get<Position>(bullet_sim);
         Vec3 current_pos = pos.pos;
 
-        // Horizontal distance along direction
         double dx_curr = current_pos.x - shooter.x;
         double dy_curr = current_pos.y - shooter.y;
-        current_dist = dx_curr * ux + dy_curr * uy;
+        current_dist = dx_curr * dist_x + dy_curr * dist_y;
 
-        if (current_dist > d) {
-            // Interpolate z
-            double fraction = (d - prev_dist) / (current_dist - prev_dist);
+        if (current_dist > dist) {
+            // return vertical distance because "dist - current_dist" is evaluated for different heights
+            double fraction = (dist - prev_dist) / (current_dist - prev_dist);
             double interp_z = prev_pos.z + fraction * (current_pos.z - prev_pos.z);
             return interp_z - target.z; // possitive error
         }
 
         if (current_pos.z < 0.0) {
-            return current_dist - d; // negative error
-            return -1e6; // Fell short
+            return current_dist - dist; // negative error
         }
 
         prev_pos = current_pos;
         prev_dist = current_dist;
 
-        // Update systems
         bullet::gravity_system(registry, dt);
         motion_system(registry, dt);
         time += dt;
@@ -181,26 +194,22 @@ double bullet::simulate(double theta, bool mute) const noexcept
     }
 };
 
-double bullet::low_angle_theta_binary_search(double low, double high) const
-{
+double bullet::low_angle_theta_binary_search(double low, double high) const noexcept {
     double theta = 0.0;
     while (high - low > epsilon_theta) {
         theta = (low + high) / 2.0;
         double error = simulate(theta, true);
         if (error > 0.0) {
-            high = theta; // Too high z, decrease theta
+            high = theta; // Too high, decrease theta
         } else {
-            low = theta; // Too low z, increase theta
+            low = theta; // Too low, increase theta
         }
     }
-
     theta = (low + high) / 2.0;
-
     return theta;
 };
 
-double bullet::evaluate_theta() const
-{
+double bullet::evaluate_theta() const noexcept {
     double theta = low_angle_theta_binary_search();
 
     double error = simulate(theta, true);
@@ -209,7 +218,6 @@ double bullet::evaluate_theta() const
         return error_theta;
     }
 //    std::cout << "Elevation angle: " << theta << " degrees\n";
-
     if (print_step > 0) {
         std::cout << "Running simulation:\n";
         simulate(theta, false);
@@ -219,8 +227,7 @@ double bullet::evaluate_theta() const
 }
 
 std::pair<double, double> bullet::both_thetas_brute_force_search
-                                  (double min, double max, double step) const
-{
+                                  (double min, double max, double step) const noexcept {
     bool sign_minus = true;
     double low_angle = 0.0;
     
@@ -246,8 +253,7 @@ std::pair<double, double> bullet::both_thetas_brute_force_search
 }
 
 
-std::pair<double, double> bullet::evaluate_both_thetas() const
-{
+std::pair<double, double> bullet::evaluate_both_thetas() const noexcept {
     auto [low_angle, high_angle] = both_thetas_brute_force_search();
 
     if (low_angle == error_theta || high_angle == error_theta)

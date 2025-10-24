@@ -1,11 +1,11 @@
 #include "ballistics.h"
 
-
-
 int main(int argc, char* argv[]) {
-//    bullet b("../cfg/simulation.json");
-//    bullet b("../cfg/down2.json");
-    bullet b("../cfg/outOfRange1.json");
+    const std::string config_path = "../../cfg/";
+
+    bullet b(config_path + "simulation.json");
+//    bullet b(config_path + "down2.json");
+//    bullet b(config_path + "outOfRange1.json");
     double theta = b.evaluate_theta();
     std::cout << "Single theta found: " << theta << " degrees\n";
 
@@ -19,9 +19,15 @@ int main(int argc, char* argv[]) {
 /* TODO:
      verify results in tests with math
      set/get functions
+     instead of error_theta, use exceptions or stdexcept
+     compiled against C++23 but never used
+     tested on unix only, test on Windows
+     more bullets? If not, rename the class to ballistics to be consistent with the file names
      implement shooting upwards better (see tests for details)
-     test edge cases (e.g. target at shooter position, very close, very far, very high, very low, ...)
+     brute force both thetas search optimization
+     test edge cases (e.g. target at shooter's position, very close, very far, very high, very low, ...)
      test dt, muzzle_velocity, mass variations
+     ignored parameters in json, see tests, dangerous
      
 
 
